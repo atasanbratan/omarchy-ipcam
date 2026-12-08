@@ -1,0 +1,23 @@
+{
+  "title": "IP Camera → Webcam",
+  "tooltip.idle": "IP camera webcam: stopped",
+  "tooltip.running": "IP camera webcam: streaming",
+  "status.stopped": "Stopped",
+  "status.starting": "Connecting to camera…",
+  "status.stopping": "Stopping…",
+  "status.running": "Streaming to %1",
+  "brand": "Camera type",
+  "brand.hikvision": "Hikvision (main stream)",
+  "brand.hikvisionSub": "Hikvision (sub stream, lighter)",
+  "brand.dahua": "Dahua / Amcrest",
+  "brand.custom": "Other: full RTSP address",
+  "ip": "IP address",
+  "port": "Port",
+  "user": "User",
+  "password": "Password",
+  "path": "Stream path",
+  "url": "RTSP address",
+  "start": "Start",
+  "stop": "Stop",
+  "hint": "Pick “%1” in Zoom or Meet. Stop OBS’s Virtual Camera first."
+}

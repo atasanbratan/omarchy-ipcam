@@ -1,0 +1,112 @@
+#!/usr/bin/env bash
+# ipcam-webcam — feed any RTSP camera into a v4l2loopback virtual webcam.
+#
+#   ipcam-webcam start <rtsp-url>   start streaming (detached; auto-reconnects)
+#   ipcam-webcam stop               stop streaming
+#   ipcam-webcam status             print one JSON line: running, device, error
+#
+# The URL is only ever passed as an argument, never through a shell.
+set -u
+
+RUNTIME="${XDG_RUNTIME_DIR:-/tmp}/ipcam-webcam"
+PIDFILE="$RUNTIME/pid"
+DEVFILE="$RUNTIME/device"
+LOG="$RUNTIME/log"
+WIDTH=1280 HEIGHT=720 FPS=30
+mkdir -p "$RUNTIME"
+
+json_escape() { local s=${1//\\/\\\\}; s=${s//\"/\\\"}; s=${s//$'\n'/ }; printf '%s' "${s//$'\r'/}"; }
+
+is_running() { [[ -f $PIDFILE ]] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; }
+
+loopback_device() {
+  local d
+  for d in /sys/class/video4linux/video*; do
+    [[ -e $d ]] || continue
+    if [[ $(readlink -f "$d/device/driver" 2>/dev/null) == *v4l2loopback* ]] ||
+       grep -qiE 'loopback|OBS Virtual|IP Camera' "$d/name" 2>/dev/null; then
+      echo "/dev/${d##*/}"; return 0
+    fi
+  done
+  return 1
+}
+
+fail() { printf '{"running":false,"device":"","error":"%s"}\n' "$(json_escape "$1")"; exit 1; }
+
+cmd_status() {
+  local dev="" name="" err=""
+  [[ -f $DEVFILE ]] && dev=$(cat "$DEVFILE")
+  [[ -z $dev ]] && dev=$(loopback_device)
+  [[ -n $dev ]] && name=$(cat "/sys/class/video4linux/${dev##*/}/name" 2>/dev/null)
+  if is_running; then
+    printf '{"running":true,"device":"%s","name":"%s","error":""}\n' "$dev" "$(json_escape "$name")"
+  else
+    [[ -f $LOG ]] && err=$(grep -iE 'error|refused|unauthorized|401|timed out|no route|not found|invalid' "$LOG" | tail -1 | cut -c1-200)
+    printf '{"running":false,"device":"%s","name":"%s","error":"%s"}\n' "$dev" "$(json_escape "$name")" "$(json_escape "$err")"
+  fi
+}
+
+cmd_stop() {
+  if is_running; then
+    local pid; pid=$(cat "$PIDFILE")
+    kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null
+    for _ in $(seq 20); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+    kill -KILL -- "-$pid" 2>/dev/null
+  fi
+  rm -f "$PIDFILE"
+  : > "$LOG"
+  cmd_status
+}
+
+cmd_start() {
+  local url=${1:-}
+  [[ $url == rtsp://* || $url == rtsps://* ]] || fail "The address must start with rtsp://"
+  is_running && cmd_stop >/dev/null
+
+  local dev
+  if ! dev=$(loopback_device); then
+    pkexec modprobe v4l2loopback devices=1 exclusive_caps=1 card_label="IP Camera" ||
+      fail "Could not load the virtual webcam driver (v4l2loopback)"
+    sleep 1
+    dev=$(loopback_device) || fail "No virtual webcam device found"
+  fi
+  if fuser "$dev" 2>/dev/null | grep -q . && pgrep -x obs >/dev/null &&
+     fuser -v "$dev" 2>&1 | grep -qw obs; then
+    fail "OBS is using the virtual webcam. Stop its Virtual Camera first."
+  fi
+
+  # Quick reachability check so a wrong IP or password fails in seconds.
+  local probe
+  if ! probe=$(timeout 10 ffprobe -v error -rtsp_transport tcp -select_streams v:0 \
+        -show_entries stream=codec_name -of csv=p=0 "$url" 2>&1); then
+    [[ -z $probe ]] && probe="Camera did not answer (check IP, cable and network)"
+    [[ $probe == *401* || $probe == *nauthorized* ]] && probe="Wrong user name or password"
+    fail "$(printf '%s' "$probe" | tail -1 | cut -c1-200)"
+  fi
+
+  echo "$dev" > "$DEVFILE"
+  : > "$LOG"
+  # Detached supervisor: restarts ffmpeg if the camera drops out.
+  setsid bash -c '
+    url=$1 dev=$2 w=$3 h=$4 fps=$5
+    trap "kill 0; exit 0" TERM INT
+    while :; do
+      ffmpeg -nostdin -hide_banner -loglevel warning \
+        -rtsp_transport tcp -fflags nobuffer -flags low_delay -i "$url" -an \
+        -vf "scale=${w}:${h}:force_original_aspect_ratio=decrease,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2,fps=${fps},format=yuyv422" \
+        -f v4l2 "$dev" &
+      wait $!
+      sleep 2
+    done' ipcam-webcam "$url" "$dev" "$WIDTH" "$HEIGHT" "$FPS" >>"$LOG" 2>&1 < /dev/null &
+  echo $! > "$PIDFILE"
+  sleep 2
+  is_running || fail "Streaming stopped right away: $(tail -1 "$LOG" | cut -c1-200)"
+  cmd_status
+}
+
+case "${1:-status}" in
+  start)  cmd_start "${2:-}" ;;
+  stop)   cmd_stop ;;
+  status) cmd_status ;;
+  *) echo "usage: ipcam-webcam start <rtsp-url> | stop | status" >&2; exit 2 ;;
+esac

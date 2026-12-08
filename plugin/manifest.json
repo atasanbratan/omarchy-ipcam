@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "asus.ipcam",
+  "name": "IP Camera Webcam",
+  "version": "1.0.0",
+  "author": "asus",
+  "license": "MIT",
+  "description": "Stream any RTSP IP camera (Hikvision, Dahua, generic) into a virtual webcam for Zoom, Meet and other apps.",
+  "kinds": ["bar-widget"],
+  "entryPoints": { "barWidget": "Panel.qml" },
+  "barWidget": {
+    "displayName": "IP Camera",
+    "description": "Start or stop streaming an RTSP IP camera as a webcam.",
+    "category": "Media",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}
